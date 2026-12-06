@@ -1,3 +1,5 @@
+import { resolveEndpointId, type ModelId } from "./models.ts";
+
 export type DebugToken = {
   step: number;
   generated_id: number;
@@ -48,6 +50,7 @@ export type GenerateOptions = {
   toolChoice?: "auto" | "none" | "required" | "calculator" | "web_search" | "document_search";
   maxSteps?: number;
   documents?: string[];
+  model?: ModelId;
 };
 
 export function validateAgentOptions(options: GenerateOptions): void {
@@ -80,16 +83,16 @@ export type GenerateResult = {
 
 const RUNPOD_BASE = "https://api.runpod.ai/v2";
 
-function getConfig() {
+function getConfig(model?: ModelId) {
   const apiKey = process.env.RUNPOD_API_KEY?.trim();
-  const endpointId = process.env.RUNPOD_ENDPOINT_ID?.trim();
+  const endpointId = resolveEndpointId(model);
   if (!apiKey) throw new Error("RUNPOD_API_KEY が設定されていません。");
   if (!endpointId) throw new Error("RUNPOD_ENDPOINT_ID が設定されていません。");
   return { apiKey, endpointId };
 }
 
 export async function generate(prompt: string, signal?: AbortSignal, options: GenerateOptions = {}): Promise<GenerateResult> {
-  const { apiKey, endpointId } = getConfig();
+  const { apiKey, endpointId } = getConfig(options.model);
   const agentMode = options.mode === "agent";
   if (agentMode) validateAgentOptions(options);
   const history = Array.isArray(options.history) ? options.history : [];
@@ -110,6 +113,7 @@ export async function generate(prompt: string, signal?: AbortSignal, options: Ge
       headers,
       body: JSON.stringify({ input: {
         action: agentMode ? "agent" : "inference", prompt: effectivePrompt,
+        ...(options.model ? { model: options.model } : {}),
         ...(agentMode ? { parameters: { protocol: 2, max_steps: options.maxSteps ?? 3,
           tool_choice: options.toolChoice ?? "auto", documents: options.documents ?? [], history } } : {}),
       } }),

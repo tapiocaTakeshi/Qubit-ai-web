@@ -124,3 +124,17 @@ test("failed job is terminal and does not leak provider details", async () => {
   await assert.rejects(generate("task"), { message: "RunPod status: FAILED" });
   assert.equal(calls.length, 1);
 });
+
+test("selected model is forwarded and may use its own endpoint", async () => {
+  const calls = setup([completed()]);
+  process.env.RUNPOD_ENDPOINT_ID_LION = "lion-endpoint";
+  await generate("hi", undefined, { model: "lion" });
+  assert.equal(JSON.parse(calls[0].options.body).input.model, "lion");
+  assert.ok(calls[0].url.includes("/lion-endpoint/"));
+});
+
+test("model without its own endpoint falls back to the shared one", async () => {
+  const calls = setup([completed()]);
+  await generate("hi", undefined, { model: "fox" });
+  assert.ok(calls[0].url.includes("/test-endpoint/"));
+});
