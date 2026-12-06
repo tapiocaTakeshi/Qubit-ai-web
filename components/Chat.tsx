@@ -3,6 +3,8 @@
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GenerateResult, GenerateOptions } from "@/lib/runpod";
+import { DEFAULT_MODEL, MODELS, getModel, isModelId, type ModelId } from "@/lib/models";
+import ModelPicker, { ModelIcon } from "@/components/ModelPicker";
 
 type Message =
   | { id: string; role: "user"; content: string }
@@ -10,6 +12,7 @@ type Message =
       id: string;
       role: "assistant";
       content: string;
+      model?: ModelId;
       meta?: GenerateResult["meta"];
       debugTokens?: GenerateResult["debugTokens"];
       agent?: GenerateResult["agent"];
@@ -36,6 +39,18 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
   const [toolChoice, setToolChoice] = useState<NonNullable<GenerateOptions["toolChoice"]>>("auto");
   const [maxSteps, setMaxSteps] = useState(3);
   const [documentText, setDocumentText] = useState("");
+  const [model, setModel] = useState<ModelId>(DEFAULT_MODEL);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("qubit-model");
+    if (isModelId(saved)) setModel(saved);
+  }, []);
+  const selectModel = (id: ModelId) => {
+    setModel(id);
+    window.localStorage.setItem("qubit-model", id);
+    textareaRef.current?.focus();
+  };
+  const current = getModel(model);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -72,7 +87,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         const res = await fetch("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, mode: agentMode ? "agent" : "chat",
+          body: JSON.stringify({ prompt, model, mode: agentMode ? "agent" : "chat",
             ...(agentMode ? { toolChoice, maxSteps, documents: documentText.trim() ? [documentText] : [] } : {}),
             history: messages.filter(m => !(m.role === "assistant" && m.error))
               .slice(-6).map(m => ({ role: m.role, content: m.content.slice(-2000) })),
@@ -90,6 +105,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             id: uid(),
             role: "assistant",
             content: data.text || "（空の応答）",
+            model,
             meta: data.meta,
             debugTokens: data.debugTokens,
             agent: data.agent,
@@ -100,13 +116,13 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         if (controller.signal.aborted) {
           setMessages((m) => [
             ...m,
-            { id: uid(), role: "assistant", content: "応答の受信を停止しました。サーバー側にも取消を要求しますが、確定状況はRunPodで確認してください。", error: true },
+            { id: uid(), role: "assistant", model, content: "応答の受信を停止しました。サーバー側にも取消を要求しますが、確定状況はRunPodで確認してください。", error: true },
           ]);
         } else {
           const message = err instanceof Error ? err.message : "不明なエラー";
           setMessages((m) => [
             ...m,
-            { id: uid(), role: "assistant", content: `エラー: ${message}`, error: true },
+            { id: uid(), role: "assistant", model, content: `エラー: ${message}`, error: true },
           ]);
         }
       } finally {
@@ -117,7 +133,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         }
       }
     },
-    [loading, agentMode, messages, toolChoice, maxSteps, documentText],
+    [loading, agentMode, messages, toolChoice, maxSteps, documentText, model],
   );
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -143,21 +159,18 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         <Image
           src="/logo.png"
           alt="Qubit ai"
-          width={36}
-          height={36}
+          width={28}
+          height={28}
           priority
-          className="rounded-md dark:invert"
+          className="hidden rounded-md sm:block dark:invert"
         />
-        <div className="flex flex-col leading-tight">
-          <span className="text-base font-semibold tracking-tight">Qubit ai</span>
-          <span className="text-xs text-muted">RunPod Serverless</span>
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-sm">
+        <ModelPicker value={model} onChange={selectModel} disabled={loading} />
+        <div className="ml-auto flex items-center gap-3">
+          <label className="flex items-center gap-1.5 text-sm" title={agentEnabled ? undefined : agentMessage}>
             <input type="checkbox" checked={agentMode} disabled={loading || !agentEnabled}
               aria-describedby="agent-mode-help"
               onChange={e => setAgentMode(e.target.checked)} className="accent-accent" />
-            Agent mode
+            Agent
           </label>
           <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted">
             <input
@@ -177,7 +190,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             クリア
           </button>
         </div>
-        <p id="agent-mode-help" role="status" className="w-full text-sm text-muted">
+        <p id="agent-mode-help" role="status" className={agentEnabled && agentMode ? "w-full text-xs text-muted" : "sr-only"}>
           {agentEnabled
             ? (agentMode ? "計算・検索の実行結果を使って回答します。処理履歴は完了後に表示されます。" : "Agent modeをONにすると、計算・検索を利用できます。")
             : agentMessage}
@@ -213,20 +226,35 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
       <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-6">
         <div role="log" aria-label="会話" className="mx-auto flex w-full max-w-3xl flex-col gap-5">
           {messages.length === 0 && !loading && (
-            <div className="flex flex-col items-center gap-6 py-16 text-center">
-              <Image
-                src="/logo.png"
-                alt=""
-                width={96}
-                height={96}
-                priority
-                className="opacity-90 dark:invert"
-              />
+            <div className="flex flex-col items-center gap-6 py-10 text-center sm:py-14">
+              <ModelIcon model={current} size={112} className="opacity-95" />
               <div>
-                <h1 className="text-2xl font-semibold tracking-tight">Qubit ai</h1>
-                <p className="mt-2 text-sm text-muted">
-                  質問を入力すると Qubit ai が応答します。
+                <h1 className="text-2xl font-semibold tracking-tight">{current.name}</h1>
+                <p className="mt-1 text-sm text-muted">
+                  {current.params} パラメーター · {current.description}
                 </p>
+              </div>
+              <div role="radiogroup" aria-label="モデルを選択" className="flex w-full max-w-xl justify-center gap-1.5 sm:gap-2">
+                {MODELS.map((m) => {
+                  const active = m.id === model;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={`${m.name}（${m.params}）`}
+                      onClick={() => selectModel(m.id)}
+                      className={`flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl border px-1 py-2.5 text-[11px] transition ${
+                        active ? "border-fg bg-panel shadow-sm" : "border-border hover:border-fg/40"
+                      }`}
+                    >
+                      <ModelIcon model={m} size={36} className={active ? "" : "opacity-60"} />
+                      <span className="truncate font-medium">{m.name.replace("Qubit ", "")}</span>
+                      <span className="text-muted">{m.params}</span>
+                    </button>
+                  );
+                })}
               </div>
               <div className="grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
                 {SUGGESTIONS.map((s) => (
@@ -244,15 +272,15 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
           )}
 
           {messages.map((m) => (
-            <MessageBubble key={m.id} message={m} showDebug={showDebug} />
+            <MessageBubble key={m.id} message={m} showDebug={showDebug} fallbackModel={model} />
           ))}
 
           {loading && (
             <div className="flex items-start gap-3">
-              <Avatar />
+              <Avatar model={model} />
               <div className="rounded-2xl rounded-tl-sm border border-border bg-panel px-4 py-3">
                 <div role="status" className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm text-muted">{agentMode ? "エージェント実行中（待機を含む）" : "生成中"}</span>
+                  <span className="text-sm text-muted">{current.name} が{agentMode ? "エージェント実行中（待機を含む）" : "考えています"}</span>
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
@@ -295,14 +323,15 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             <button
               type="submit"
               disabled={!input.trim()}
-              className="h-[44px] rounded-xl bg-accent px-4 text-sm font-medium text-accent-fg transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[44px] w-[44px] items-center justify-center rounded-xl bg-accent text-sm font-medium text-accent-fg transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              送信
+              <span className="sr-only">送信</span>
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
             </button>
           )}
         </form>
         <p className="mx-auto mt-2 max-w-3xl text-center text-[11px] text-muted">
-          Qubit ai は研究用モデルです。応答には誤りが含まれる場合があります。
+          {current.name}（{current.params}）は研究用モデルです。応答には誤りが含まれる場合があります。
         </p>
       </footer>
     </div>
@@ -345,15 +374,15 @@ function AgentTrace({ agent }: { agent: NonNullable<GenerateResult["agent"]> }) 
   );
 }
 
-function Avatar() {
+function Avatar({ model }: { model: ModelId }) {
   return (
-    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-panel">
-      <Image src="/logo.png" alt="" width={20} height={20} className="dark:invert" />
+    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-panel">
+      <ModelIcon model={getModel(model)} size={24} />
     </div>
   );
 }
 
-function MessageBubble({ message, showDebug }: { message: Message; showDebug: boolean }) {
+function MessageBubble({ message, showDebug, fallbackModel }: { message: Message; showDebug: boolean; fallbackModel: ModelId }) {
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -365,11 +394,13 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
   }
 
   const { meta, debugTokens } = message;
+  const used = getModel(message.model ?? fallbackModel);
 
   return (
     <div className="flex items-start gap-3">
-      <Avatar />
+      <Avatar model={used.id} />
       <div className="flex min-w-0 max-w-[85%] flex-col gap-2">
+        <span className="px-1 text-xs font-medium text-muted">{used.name}</span>
         {message.agent && <AgentTrace agent={message.agent} />}
         <div
           className={`whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border px-4 py-2.5 text-sm ${
