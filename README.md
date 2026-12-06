@@ -14,6 +14,10 @@ Next.js (App Router) + Tailwind CSS で構築しています。
 
 React Native（Expo）版は [`mobile/`](mobile/README.md) にあります。ウェブ版の `/api/generate` を呼ぶため、先にウェブ版をデプロイしてください。
 
+## デスクトップアプリ
+
+Electron 版は [`desktop/`](desktop/README.md) にあります。公開中のウェブ版を専用ウィンドウで開きます。
+
 ## セットアップ
 
 ```bash
