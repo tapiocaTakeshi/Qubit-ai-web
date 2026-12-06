@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { GenerateResult, GenerateOptions } from "@/lib/runpod";
+import type { GenerateResult } from "@/lib/runpod";
 import { DEFAULT_MODEL, MODELS, getModel, isModelId, type ModelId } from "@/lib/models";
 import ModelPicker, { ModelIcon } from "@/components/ModelPicker";
 
@@ -14,8 +14,6 @@ type Message =
       content: string;
       model?: ModelId;
       meta?: GenerateResult["meta"];
-      debugTokens?: GenerateResult["debugTokens"];
-      agent?: GenerateResult["agent"];
       error?: boolean;
     };
 
@@ -30,15 +28,10 @@ function uid() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
-export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boolean; agentMessage: string }) {
+export default function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [showDebug, setShowDebug] = useState(false);
-  const [agentMode, setAgentMode] = useState(false);
-  const [toolChoice, setToolChoice] = useState<NonNullable<GenerateOptions["toolChoice"]>>("auto");
-  const [maxSteps, setMaxSteps] = useState(3);
-  const [documentText, setDocumentText] = useState("");
   const [model, setModel] = useState<ModelId>(DEFAULT_MODEL);
 
   useEffect(() => {
@@ -87,8 +80,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         const res = await fetch("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, model, mode: agentMode ? "agent" : "chat",
-            ...(agentMode ? { toolChoice, maxSteps, documents: documentText.trim() ? [documentText] : [] } : {}),
+          body: JSON.stringify({ prompt, model,
             history: messages.filter(m => !(m.role === "assistant" && m.error))
               .slice(-6).map(m => ({ role: m.role, content: m.content.slice(-2000) })),
           }),
@@ -107,8 +99,6 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             content: data.text || "（空の応答）",
             model,
             meta: data.meta,
-            debugTokens: data.debugTokens,
-            agent: data.agent,
           },
         ]);
       } catch (err) {
@@ -116,7 +106,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         if (controller.signal.aborted) {
           setMessages((m) => [
             ...m,
-            { id: uid(), role: "assistant", model, content: "応答の受信を停止しました。サーバー側にも取消を要求しますが、確定状況はRunPodで確認してください。", error: true },
+            { id: uid(), role: "assistant", model, content: "応答の受信を停止しました。", error: true },
           ]);
         } else {
           const message = err instanceof Error ? err.message : "不明なエラー";
@@ -133,7 +123,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         }
       }
     },
-    [loading, agentMode, messages, toolChoice, maxSteps, documentText, model],
+    [loading, messages, model],
   );
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -150,7 +140,6 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
     abortRef.current = null;
     setLoading(false);
     setMessages([]);
-    setDocumentText("");
   };
 
   return (
@@ -166,21 +155,6 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
         />
         <ModelPicker value={model} onChange={selectModel} disabled={loading} />
         <div className="ml-auto flex items-center gap-3">
-          <label className="flex items-center gap-1.5 text-sm" title={agentEnabled ? undefined : agentMessage}>
-            <input type="checkbox" checked={agentMode} disabled={loading || !agentEnabled}
-              aria-describedby="agent-mode-help"
-              onChange={e => setAgentMode(e.target.checked)} className="accent-accent" />
-            Agent
-          </label>
-          <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted">
-            <input
-              type="checkbox"
-              checked={showDebug}
-              onChange={(e) => setShowDebug(e.target.checked)}
-              className="accent-accent"
-            />
-            デバッグ
-          </label>
           <button
             type="button"
             onClick={clear}
@@ -190,37 +164,6 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             クリア
           </button>
         </div>
-        <p id="agent-mode-help" role="status" className={agentEnabled && agentMode ? "w-full text-xs text-muted" : "sr-only"}>
-          {agentEnabled
-            ? (agentMode ? "計算・検索の実行結果を使って回答します。処理履歴は完了後に表示されます。" : "Agent modeをONにすると、計算・検索を利用できます。")
-            : agentMessage}
-        </p>
-        {agentMode && <details className="max-h-[40dvh] w-full overflow-y-auto text-sm">
-          <summary className="cursor-pointer">使う処理・資料を指定</summary>
-          <div className="mt-3 flex flex-wrap gap-3">
-            <label className="flex flex-col gap-1">使う処理
-              <select value={toolChoice} disabled={loading} onChange={e => setToolChoice(e.target.value as typeof toolChoice)}
-                className="rounded-md border border-border bg-panel px-2 py-2">
-                <option value="auto">自動で判断</option><option value="none">ツールを使わず会話</option>
-                <option value="required">いずれかのツールを必ず使う</option><option value="calculator">計算を必ず使う</option>
-                <option value="web_search">Web検索を必ず使う</option><option value="document_search">文書検索を必ず使う</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">処理回数の上限
-              <select value={maxSteps} disabled={loading} onChange={e => setMaxSteps(Number(e.target.value))}
-                className="rounded-md border border-border bg-panel px-2 py-2">
-                {[1, 2, 3, 4].map(n => <option key={n} value={n}>{n}回</option>)}
-              </select>
-            </label>
-            <label className="flex w-full flex-col gap-1">検索する資料（任意・4000文字まで）
-              <textarea value={documentText} maxLength={4000} rows={3} disabled={loading}
-                onChange={e => setDocumentText(e.target.value)}
-                className="w-full resize-y rounded-md border border-border bg-panel px-3 py-2"
-                placeholder="参照させたい文章を貼り付け" />
-            </label>
-            <p className="text-muted">資料は依頼と一緒に送信します。Web検索にはサーバー側の検索設定が必要です。削除・投稿・任意コード実行はできません。</p>
-          </div>
-        </details>}
       </header>
 
       <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-6">
@@ -272,7 +215,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
           )}
 
           {messages.map((m) => (
-            <MessageBubble key={m.id} message={m} showDebug={showDebug} fallbackModel={model} />
+            <MessageBubble key={m.id} message={m} fallbackModel={model} />
           ))}
 
           {loading && (
@@ -280,7 +223,7 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
               <Avatar model={model} />
               <div className="rounded-2xl rounded-tl-sm border border-border bg-panel px-4 py-3">
                 <div role="status" className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm text-muted">{current.name} が{agentMode ? "エージェント実行中（待機を含む）" : "考えています"}</span>
+                  <span className="text-sm text-muted">{current.name} が考えています</span>
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-fg" />
@@ -304,8 +247,8 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            aria-label={agentMode ? "エージェントへの依頼" : "メッセージ"}
-            placeholder={agentMode ? "実行したいことを入力… 例：125 × 8を計算して" : "メッセージを入力… (Enter で送信 / Shift+Enter で改行)"}
+            aria-label="メッセージ"
+            placeholder="メッセージを入力… (Enter で送信 / Shift+Enter で改行)"
             rows={1}
             maxLength={4000}
             disabled={loading}
@@ -338,42 +281,6 @@ export default function Chat({ agentEnabled, agentMessage }: { agentEnabled: boo
   );
 }
 
-function AgentTrace({ agent }: { agent: NonNullable<GenerateResult["agent"]> }) {
-  const labels = { completed: "回答生成完了", limited: "上限で終了", fallback: "通常回答に切替", failed: "回答生成失敗" };
-  const tools: Record<string, string> = { calculator: "計算", web_search: "Web検索", document_search: "文書検索" };
-  return (
-    <div className="space-y-2 text-sm">
-      <details className="rounded-md border border-border px-3 py-2" open>
-        <summary className="cursor-pointer">エージェント · {agent.stop_reason === "clarification" ? "追加情報を確認" : labels[agent.status]} · {agent.steps.length}処理</summary>
-        <ol className="mt-2 space-y-2">
-          {agent.steps.map((step, i) => (
-            <li key={i} className="min-w-0 break-words">
-              <span>{i + 1}. {tools[step.tool] ?? step.tool} · {step.status === "completed" ? "実行済み" : "失敗"}</span>
-              <p className="mt-1 text-muted">{step.input}</p>
-              <details className="mt-1"><summary className="cursor-pointer text-muted">処理結果</summary>
-                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all">{step.output}</pre>
-              </details>
-            </li>
-          ))}
-        </ol>
-        {agent.steps.length === 0 && <p className="mt-2 text-muted">ツールの実行はありません。</p>}
-      </details>
-      {agent.warnings.map((warning, i) => <p key={i} role="status" className="break-words text-muted">{warning}</p>)}
-      {agent.sources.length > 0 && <div className="space-y-1">
-        <p className="text-muted">検索で取得した資料（回答の正しさを保証するものではありません）</p>
-        {agent.sources.map((source, i) => {
-          try {
-            const url = new URL(source.url);
-            if (url.protocol !== "https:" || url.username || url.password) return null;
-            return <a key={i} href={url.href} target="_blank" rel="noopener noreferrer"
-              className="block break-all underline">{source.title || url.hostname}</a>;
-          } catch { return null; }
-        })}
-      </div>}
-    </div>
-  );
-}
-
 function Avatar({ model }: { model: ModelId }) {
   return (
     <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-panel">
@@ -382,7 +289,7 @@ function Avatar({ model }: { model: ModelId }) {
   );
 }
 
-function MessageBubble({ message, showDebug, fallbackModel }: { message: Message; showDebug: boolean; fallbackModel: ModelId }) {
+function MessageBubble({ message, fallbackModel }: { message: Message; fallbackModel: ModelId }) {
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
@@ -393,7 +300,7 @@ function MessageBubble({ message, showDebug, fallbackModel }: { message: Message
     );
   }
 
-  const { meta, debugTokens } = message;
+  const { meta } = message;
   const used = getModel(message.model ?? fallbackModel);
 
   return (
@@ -401,7 +308,6 @@ function MessageBubble({ message, showDebug, fallbackModel }: { message: Message
       <Avatar model={used.id} />
       <div className="flex min-w-0 max-w-[85%] flex-col gap-2">
         <span className="px-1 text-xs font-medium text-muted">{used.name}</span>
-        {message.agent && <AgentTrace agent={message.agent} />}
         <div
           className={`whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border px-4 py-2.5 text-sm ${
             message.error
@@ -421,38 +327,6 @@ function MessageBubble({ message, showDebug, fallbackModel }: { message: Message
           </div>
         )}
 
-        {showDebug && debugTokens && debugTokens.length > 0 && (
-          <details className="rounded-xl border border-border bg-panel px-3 py-2 text-xs">
-            <summary className="cursor-pointer select-none text-muted">
-              デバッグトークン（先頭 {debugTokens.length} ステップ）
-            </summary>
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full border-collapse font-mono text-[11px]">
-                <thead>
-                  <tr className="text-left text-muted">
-                    <th className="pr-3 pb-1 font-normal">step</th>
-                    <th className="pr-3 pb-1 font-normal">gen id</th>
-                    <th className="pr-3 pb-1 font-normal">top-5 id (prob)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {debugTokens.map((t) => (
-                    <tr key={t.step} className="border-t border-border">
-                      <td className="pr-3 py-1">{t.step}</td>
-                      <td className="pr-3 py-1">{t.generated_id}</td>
-                      <td className="pr-3 py-1 whitespace-nowrap">
-                        {t.top5_ids
-                          .map((id, i) => `${id} (${t.top5_probs[i]?.toFixed(3) ?? "-"})`)
-                          .join("  ")}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {meta?.id && <p className="mt-2 text-muted">job: {meta.id}</p>}
-          </details>
-        )}
       </div>
     </div>
   );

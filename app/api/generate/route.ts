@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { generate, validateAgentOptions, type GenerateOptions } from "@/lib/runpod";
-import { getAgentAvailability } from "@/lib/agent-config";
+import { generate } from "@/lib/runpod";
 import { DEFAULT_MODEL, isModelId } from "@/lib/models";
 
 export const runtime = "nodejs";
@@ -11,31 +10,16 @@ const MAX_PROMPT_LENGTH = 4000;
 
 export async function POST(req: Request) {
   let prompt: unknown;
-  let mode: unknown;
   let history: unknown;
   let model: unknown;
-  let agentOptions: GenerateOptions;
   try {
-    const body = await req.json();
-    ({ prompt, mode = "chat", history = [], model = DEFAULT_MODEL } = body);
-    agentOptions = { toolChoice: body.toolChoice, maxSteps: body.maxSteps, documents: body.documents };
+    ({ prompt, history = [], model = DEFAULT_MODEL } = await req.json());
   } catch {
     return NextResponse.json({ error: "リクエストボディが不正です。" }, { status: 400 });
   }
 
-  if (mode !== "chat" && mode !== "agent") {
-    return NextResponse.json({ error: "mode が不正です。" }, { status: 400 });
-  }
   if (!isModelId(model)) {
     return NextResponse.json({ error: "model が不正です。" }, { status: 400 });
-  }
-  const availability = getAgentAvailability();
-  if (mode === "agent" && !availability.enabled) {
-    return NextResponse.json({ error: availability.message }, { status: 503 });
-  }
-  if (mode === "agent") {
-    try { validateAgentOptions(agentOptions); }
-    catch (err) { return NextResponse.json({ error: (err as Error).message }, { status: 400 }); }
   }
   if (!Array.isArray(history) || history.length > 6 || history.some(m =>
     !m || !["user", "assistant"].includes(m.role) || typeof m.content !== "string" || m.content.length > 2000
@@ -54,7 +38,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await generate(prompt.trim(), req.signal, { ...agentOptions, mode, history, model } as GenerateOptions);
+    const result = await generate(prompt.trim(), req.signal, { history, model });
     return NextResponse.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : "不明なエラーが発生しました。";

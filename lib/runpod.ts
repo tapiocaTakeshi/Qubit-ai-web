@@ -1,19 +1,9 @@
 import { resolveEndpointId, type ModelId } from "./models.ts";
 
-export type DebugToken = {
-  step: number;
-  generated_id: number;
-  is_eof: boolean;
-  is_eos: boolean;
-  top5_ids: number[];
-  top5_probs: number[];
-};
-
 export type RunPodDebug = {
   generated_token_count?: number;
   input_len?: number;
   vocab_size?: number;
-  debug_tokens?: DebugToken[];
   [key: string]: unknown;
 };
 
@@ -26,49 +16,18 @@ export type RunPodResponse = {
   output?: {
     generated_text?: string;
     debug?: RunPodDebug;
-    agent?: AgentResult;
     error?: string;
   };
   error?: string;
 };
 
-export type AgentResult = {
-  version: 1;
-  protocol?: 2;
-  tool_choice?: string;
-  stop_reason?: string;
-  status: "completed" | "limited" | "fallback" | "failed";
-  steps: { tool: string; input: string; status: string; output: string }[];
-  warnings: string[];
-  sources: { title: string; url: string; text: string }[];
-  available_tools: string[];
-};
-
 export type GenerateOptions = {
-  mode?: "chat" | "agent";
   history?: { role: "user" | "assistant"; content: string }[];
-  toolChoice?: "auto" | "none" | "required" | "calculator" | "web_search" | "document_search";
-  maxSteps?: number;
-  documents?: string[];
   model?: ModelId;
 };
 
-export function validateAgentOptions(options: GenerateOptions): void {
-  if (!["auto", "none", "required", "calculator", "web_search", "document_search"].includes(options.toolChoice ?? "auto")) {
-    throw new Error("処理の指定が不正です。");
-  }
-  const steps = options.maxSteps ?? 3;
-  if (!Number.isInteger(steps) || steps < 1 || steps > 4) throw new Error("処理回数は1〜4回で指定してください。");
-  const docs = options.documents ?? [];
-  if (!Array.isArray(docs) || docs.length > 10 || docs.some(d => typeof d !== "string" || !d.trim() || d.length > 4000)) {
-    throw new Error("資料は各4000文字以内で、最大10件までです。");
-  }
-  if (options.toolChoice === "document_search" && docs.length === 0) throw new Error("文書検索には資料を入力してください。");
-}
-
 export type GenerateResult = {
   text: string;
-  agent?: AgentResult;
   meta: {
     id: string;
     status: string;
@@ -78,7 +37,6 @@ export type GenerateResult = {
     inputTokens: number | null;
     workerId: string | null;
   };
-  debugTokens: DebugToken[];
 };
 
 const RUNPOD_BASE = "https://api.runpod.ai/v2";
@@ -93,13 +51,10 @@ function getConfig(model?: ModelId) {
 
 export async function generate(prompt: string, signal?: AbortSignal, options: GenerateOptions = {}): Promise<GenerateResult> {
   const { apiKey, endpointId } = getConfig(options.model);
-  const agentMode = options.mode === "agent";
-  if (agentMode) validateAgentOptions(options);
   const history = Array.isArray(options.history) ? options.history : [];
-  // The current inference backend accepts a single prompt. Keep recent turns
-  // in ordinary chat too, so follow-up messages are not treated as unrelated
-  // one-shot questions.
-  const effectivePrompt = agentMode ? prompt : formatConversationPrompt(prompt, history);
+  // The inference backend accepts a single prompt, so recent turns are folded
+  // into it; follow-up messages are not treated as unrelated one-shot questions.
+  const effectivePrompt = formatConversationPrompt(prompt, history);
   const timeout = AbortSignal.timeout(240_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const base = `${RUNPOD_BASE}/${encodeURIComponent(endpointId)}`;
@@ -108,14 +63,12 @@ export async function generate(prompt: string, signal?: AbortSignal, options: Ge
   let terminal = false;
 
   try {
-    const res = await fetch(`${base}/${agentMode ? "run" : "runsync"}`, {
+    const res = await fetch(`${base}/runsync`, {
       method: "POST",
       headers,
       body: JSON.stringify({ input: {
-        action: agentMode ? "agent" : "inference", prompt: effectivePrompt,
+        action: "inference", prompt: effectivePrompt,
         ...(options.model ? { model: options.model } : {}),
-        ...(agentMode ? { parameters: { protocol: 2, max_steps: options.maxSteps ?? 3,
-          tool_choice: options.toolChoice ?? "auto", documents: options.documents ?? [], history } } : {}),
       } }),
       signal: requestSignal,
       cache: "no-store",
@@ -142,15 +95,11 @@ export async function generate(prompt: string, signal?: AbortSignal, options: Ge
       throw new Error(`RunPod status: ${data.status}`);
     }
     if (data.output?.error) throw new Error("モデル処理に失敗しました。RunPodのログと入力の長さを確認してください。");
-    if (agentMode && (!isAgentResult(data.output?.agent) || data.output?.agent?.protocol !== 2)) {
-      throw new Error("関数指定に非対応の応答です。Qubit側のprotocol 2対応イメージを先にデプロイしてください。");
-    }
 
     const debug = data.output?.debug ?? {};
 
     return {
       text: data.output?.generated_text ?? "",
-      ...(agentMode ? { agent: data.output!.agent } : {}),
       meta: {
         id: data.id,
         status: data.status,
@@ -160,7 +109,6 @@ export async function generate(prompt: string, signal?: AbortSignal, options: Ge
         inputTokens: debug.input_len ?? null,
         workerId: data.workerId ?? null,
       },
-      debugTokens: Array.isArray(debug.debug_tokens) ? debug.debug_tokens : [],
     };
   } finally {
     // Cancelling the browser request alone does not cancel paid RunPod work.
@@ -193,17 +141,4 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, ms);
     signal.addEventListener("abort", abort, { once: true });
   });
-}
-
-function isAgentResult(value: unknown): value is AgentResult {
-  if (!value || typeof value !== "object") return false;
-  const a = value as AgentResult;
-  return a.version === 1 && ["completed", "limited", "fallback", "failed"].includes(a.status)
-    && Array.isArray(a.steps) && a.steps.length <= 4 && a.steps.every(s => s &&
-      typeof s.tool === "string" && typeof s.input === "string" &&
-      typeof s.output === "string" && ["completed", "failed"].includes(s.status))
-    && Array.isArray(a.warnings) && a.warnings.every(w => typeof w === "string")
-    && Array.isArray(a.available_tools) && a.available_tools.every(t => typeof t === "string")
-    && Array.isArray(a.sources) && a.sources.every(s => s && typeof s.title === "string" &&
-      typeof s.url === "string" && typeof s.text === "string");
 }
