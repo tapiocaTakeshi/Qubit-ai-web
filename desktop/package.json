@@ -1,0 +1,59 @@
+{
+  "name": "qubit-ai-desktop",
+  "productName": "Qubit ai",
+  "version": "1.0.0",
+  "description": "Qubit ai デスクトップアプリ",
+  "main": "src/main.js",
+  "private": true,
+  "author": "Qubit ai",
+  "repository": "github:tapiocaTakeshi/Qubit-ai-web",
+  "qubitUrl": "https://qubitai-pearl.vercel.app",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.js && node --check src/preload.js && node --test test/*.test.js",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux"
+  },
+  "build": {
+    "appId": "ai.qubit.desktop",
+    "productName": "Qubit ai",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility"
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  }
+}
