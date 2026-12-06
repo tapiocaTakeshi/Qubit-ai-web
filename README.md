@@ -52,6 +52,10 @@ Web検索にはRunPod側の `BRAVE_SEARCH_API_KEY` が必要です。検索語�
 
 API キーはサーバー側の環境変数からのみ読み込み、ブラウザには一切送りません。
 
+## モバイルアプリ
+
+React Native（Expo）版は [`mobile/`](mobile/README.md) にあります。ウェブ版の `/api/generate` を呼ぶため、先にウェブ版をデプロイしてください。
+
 ## セットアップ
 
 ```bash
