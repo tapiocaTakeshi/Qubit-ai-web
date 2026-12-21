@@ -81,3 +81,11 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--muted);
 }
+
+@keyframes qubit-blink {
+  50% { opacity: 0; }
+}
+
+.qubit-caret {
+  animation: qubit-blink 1s steps(1) infinite;
+}

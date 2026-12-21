@@ -14,13 +14,31 @@ type Message =
       debugTokens?: GenerateResult["debugTokens"];
       agent?: GenerateResult["agent"];
       error?: boolean;
+      lead?: string;
+      streaming?: boolean;
     };
+
+type Model = "default" | "3b" | "fox";
+
+const MODEL_LABELS: Record<Model, string> = {
+  default: "RunPod Serverless",
+  "3b": "Qubit 3B · RunPod",
+  fox: "Qubit Fox · qubit.cpp",
+};
 
 const SUGGESTIONS = [
   "ChatGPTについて教えて",
   "量子コンピュータとは何ですか？",
   "自己紹介をしてください",
   "日本の首都はどこ？",
+];
+
+// Qubit Fox is a pre-trained base model: it continues the text instead of answering.
+const FOX_SUGGESTIONS = [
+  "人工知能とは、",
+  "量子コンピュータは",
+  "東京は日本の首都であり、",
+  "昔々、ある村に",
 ];
 
 function uid() {
@@ -33,7 +51,7 @@ export default function Chat() {
   const [loading, setLoading] = useState(false);
   const [showDebug, setShowDebug] = useState(false);
   const [agentMode, setAgentMode] = useState(false);
-  const [model, setModel] = useState<"default" | "3b">("default");
+  const [model, setModel] = useState<Model>("default");
   const [liveEvents, setLiveEvents] = useState<AgentEvent[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -41,6 +59,16 @@ export default function Chat() {
   const requestRef = useRef(0);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    fetch("/api/generate")
+      .then(r => r.json() as Promise<{ fox?: boolean }>)
+      .then(b => { if (b.fox) setModel(m => (m === "default" ? "fox" : m)); })
+      .catch(() => { /* keep the default model */ });
+  }, []);
+
+  const fox = model === "fox";
+  const useAgent = agentMode && !fox;
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
@@ -66,19 +94,40 @@ export default function Chat() {
 
       const controller = new AbortController();
       abortRef.current = controller;
+      const streamId = uid();
 
       try {
         const res = await fetch("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, model, mode: agentMode ? "agent" : "chat",
+          body: JSON.stringify({ prompt, model, mode: useAgent ? "agent" : "chat",
             history: messages.filter(m => !(m.role === "assistant" && m.error))
               .slice(-6).map(m => ({ role: m.role, content: m.content.slice(-2000) })),
           }),
           signal: controller.signal,
         });
         let data: (GenerateResult & { error?: string });
-        if (agentMode && res.body) {
+        if (fox && res.ok && res.body) {
+          setMessages(m => [...m, { id: streamId, role: "assistant", content: "", lead: prompt, streaming: true }]);
+          let completed: GenerateResult | undefined;
+          await readEvents(res.body, (type, payload) => {
+            if (requestId !== requestRef.current) return;
+            if (type === "token") {
+              const text = (payload as { text: string }).text;
+              setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
+                ? { ...x, content: x.content + text } : x)));
+            } else if (type === "complete") completed = payload as GenerateResult;
+            else if (type === "error") throw new Error((payload as { error?: string }).error ?? "生成に失敗しました。");
+          });
+          if (requestId !== requestRef.current) return;
+          if (!completed) throw new Error("qubit.cpp の完了応答を受信できませんでした。");
+          const done = completed;
+          setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
+            ? { ...x, content: done.text || "（続きは生成されませんでした）", streaming: false,
+                meta: done.meta, debugTokens: done.debugTokens } : x)));
+          return;
+        }
+        if (useAgent && res.body) {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = "";
@@ -123,7 +172,11 @@ export default function Chat() {
         ]);
       } catch (err) {
         if (requestId !== requestRef.current) return;
-        if (controller.signal.aborted) {
+        setMessages(m => m.filter(x => !(x.id === streamId && x.role === "assistant" && x.content === "")).map(x =>
+          x.id === streamId && x.role === "assistant" ? { ...x, streaming: false } : x));
+        if (fox && controller.signal.aborted) {
+          setMessages((m) => [...m, { id: uid(), role: "assistant", content: "生成を停止しました。", error: true }]);
+        } else if (controller.signal.aborted) {
           setMessages((m) => [
             ...m,
             { id: uid(), role: "assistant", content: "応答の受信を停止しました。サーバー側にも取消を要求しますが、確定状況はRunPodで確認してください。", error: true },
@@ -144,7 +197,7 @@ export default function Chat() {
         }
       }
     },
-    [loading, agentMode, model, messages],
+    [loading, useAgent, fox, model, messages],
   );
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -176,7 +229,7 @@ export default function Chat() {
         />
         <div className="flex flex-col leading-tight">
           <span className="text-base font-semibold tracking-tight">Qubit ai</span>
-          <span className="text-xs text-muted">{model === "3b" ? "Qubit 3B · RunPod" : "RunPod Serverless"}</span>
+          <span className="text-xs text-muted">{MODEL_LABELS[model]}</span>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <label className="flex items-center gap-1.5 text-xs">
@@ -184,16 +237,17 @@ export default function Chat() {
             <select
               value={model}
               disabled={loading}
-              onChange={(e) => setModel(e.target.value as "default" | "3b")}
+              onChange={(e) => setModel(e.target.value as Model)}
               className="rounded-md border border-border bg-panel px-2 py-1.5 text-xs outline-none focus:border-accent/50"
               aria-label="モデル"
             >
               <option value="default">標準</option>
               <option value="3b">Qubit 3B</option>
+              <option value="fox">Qubit Fox (qubit.cpp)</option>
             </select>
           </label>
           <label className="flex cursor-pointer items-center gap-1.5 text-xs">
-            <input type="checkbox" checked={agentMode} disabled={loading}
+            <input type="checkbox" checked={useAgent} disabled={loading || fox}
               onChange={e => setAgentMode(e.target.checked)} className="accent-accent" />
             エージェント
           </label>
@@ -234,11 +288,13 @@ export default function Chat() {
               <div>
                 <h1 className="text-2xl font-semibold tracking-tight">Qubit ai</h1>
                 <p className="mt-2 text-sm text-muted">
-                  質問を入力すると Qubit ai が応答します。
+                  {fox
+                    ? "Qubit Fox は qubit.cpp で動く日本語のベースモデルです。書き出しを入力すると続きを書きます。"
+                    : "質問を入力すると Qubit ai が応答します。"}
                 </p>
               </div>
               <div className="grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
-                {SUGGESTIONS.map((s) => (
+                {(fox ? FOX_SUGGESTIONS : SUGGESTIONS).map((s) => (
                   <button
                     key={s}
                     type="button"
@@ -259,17 +315,17 @@ export default function Chat() {
             <MessageBubble key={m.id} message={m} showDebug={showDebug} />
           ))}
 
-          {loading && (
+          {loading && !messages.some(m => m.role === "assistant" && m.streaming) && (
             <div className="flex items-start gap-3">
               <Avatar />
               <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-border bg-panel px-4 py-3 shadow-sm">
                 <div role="status" className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted">{agentMode ? "エージェント実行中" : "生成中"}</span>
+                  <span className="text-xs text-muted">{useAgent ? "エージェント実行中" : "生成中"}</span>
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
                 </div>
-                {agentMode && liveEvents.length > 0 && <ol className="mt-3 space-y-1.5 border-l border-accent/25 pl-3 text-xs">
+                {useAgent && liveEvents.length > 0 && <ol className="mt-3 space-y-1.5 border-l border-accent/25 pl-3 text-xs">
                   {liveEvents.map(event => <li key={event.sequence} className="flex items-center gap-2 text-muted">
                     <span className={event.type === "action" ? "text-accent" : "text-emerald-500"}>{event.type === "action" ? "◉" : "✓"}</span>
                     <span>{event.label}</span>
@@ -297,7 +353,7 @@ export default function Chat() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="メッセージを入力… (Enter で送信 / Shift+Enter で改行)"
+            placeholder={fox ? "文章の書き出しを入力… (例: 人工知能とは、)" : "メッセージを入力… (Enter で送信 / Shift+Enter で改行)"}
             rows={1}
             maxLength={4000}
             disabled={loading}
@@ -329,6 +385,24 @@ export default function Chat() {
       </footer>
     </div>
   );
+}
+
+async function readEvents(body: ReadableStream<Uint8Array>, onEvent: (type: string, payload: unknown) => void) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const chunk = await reader.read();
+    buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      const type = frame.match(/^event: (.+)$/m)?.[1];
+      const data = frame.match(/^data: (.+)$/m)?.[1];
+      if (type && data) onEvent(type, JSON.parse(data));
+    }
+    if (chunk.done) break;
+  }
 }
 
 function AgentTrace({ agent }: { agent: NonNullable<GenerateResult["agent"]> }) {
@@ -456,8 +530,10 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
               : "border-border bg-panel"
           }`}
         >
+          {message.lead && <span className="text-muted">{message.lead}</span>}
           {message.content}
-          {!message.error && <CopyButton text={message.content} />}
+          {message.streaming && <span className="qubit-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 bg-accent" />}
+          {!message.error && !message.streaming && <CopyButton text={(message.lead ?? "") + message.content} />}
         </div>
 
         {meta && (
@@ -466,6 +542,7 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
             {meta.delayTime != null && <span>待機 {meta.delayTime} ms</span>}
             {meta.inputTokens != null && <span>入力 {meta.inputTokens} tok</span>}
             {meta.generatedTokens != null && <span>生成 {meta.generatedTokens} tok</span>}
+            {meta.tokensPerSecond != null && <span>{meta.tokensPerSecond} tok/s</span>}
           </div>
         )}
 
@@ -480,6 +557,7 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
                   <tr className="text-left text-muted">
                     <th className="pr-3 pb-1 font-normal">step</th>
                     <th className="pr-3 pb-1 font-normal">gen id</th>
+                    {debugTokens[0]?.token != null && <th className="pr-3 pb-1 font-normal">token</th>}
                     <th className="pr-3 pb-1 font-normal">top-5 id (prob)</th>
                   </tr>
                 </thead>
@@ -488,9 +566,10 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
                     <tr key={t.step} className="border-t border-border">
                       <td className="pr-3 py-1">{t.step}</td>
                       <td className="pr-3 py-1">{t.generated_id}</td>
+                      {t.token != null && <td className="pr-3 py-1 whitespace-pre">{JSON.stringify(t.token)}</td>}
                       <td className="pr-3 py-1 whitespace-nowrap">
                         {t.top5_ids
-                          .map((id, i) => `${id} (${t.top5_probs[i]?.toFixed(3) ?? "-"})`)
+                          .map((id, i) => `${t.top5_tokens ? JSON.stringify(t.top5_tokens[i]) : id} (${t.top5_probs[i]?.toFixed(3) ?? "-"})`)
                           .join("  ")}
                       </td>
                     </tr>
@@ -498,7 +577,7 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
                 </tbody>
               </table>
             </div>
-            {meta?.id && <p className="mt-2 text-muted">job: {meta.id}</p>}
+            {meta?.id && meta.id !== "qubit.cpp" && <p className="mt-2 text-muted">job: {meta.id}</p>}
           </details>
         )}
       </div>
