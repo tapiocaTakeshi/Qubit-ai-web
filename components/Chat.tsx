@@ -113,8 +113,7 @@ export default function Chat() {
       abortRef.current = controller;
       const streamId = uid();
 
-      try {
-        if (fox && !foxServer) {
+      const runInBrowser = async () => {
           await loadFox(setLoadProgress);
           if (requestId !== requestRef.current) return;
           setLoadProgress(null);
@@ -132,6 +131,11 @@ export default function Chat() {
           setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
             ? { ...x, content: done.text || "（続きは生成されませんでした）", streaming: false,
                 meta: done.meta, debugTokens: done.debugTokens } : x)));
+      };
+
+      try {
+        if (fox && !foxServer) {
+          await runInBrowser();
           return;
         }
         const res = await fetch("/api/generate", {
@@ -147,16 +151,30 @@ export default function Chat() {
         if (fox && res.ok && res.body) {
           setMessages(m => [...m, { id: streamId, role: "assistant", content: "", lead: prompt, streaming: true }]);
           let completed: GenerateResult | undefined;
+          let gotToken = false;
+          let serverFailed = false;
           await readEvents(res.body, (type, payload) => {
             if (requestId !== requestRef.current) return;
             if (type === "token") {
+              gotToken = true;
               const text = (payload as { text: string }).text;
               setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
                 ? { ...x, content: x.content + text } : x)));
             } else if (type === "complete") completed = payload as GenerateResult;
-            else if (type === "error") throw new Error((payload as { error?: string }).error ?? "生成に失敗しました。");
+            else if (type === "error") {
+              // The configured llama-server is unreachable or wrong: fall back to running in the browser.
+              if (!gotToken && !controller.signal.aborted) serverFailed = true;
+              else throw new Error((payload as { error?: string }).error ?? "生成に失敗しました。");
+            }
           });
           if (requestId !== requestRef.current) return;
+          if (serverFailed) {
+            console.warn("qubit.cpp server failed; running Qubit Fox in the browser instead");
+            setFoxServer(false);
+            setMessages(m => m.filter(x => x.id !== streamId));
+            await runInBrowser();
+            return;
+          }
           if (!completed) throw new Error("qubit.cpp の完了応答を受信できませんでした。");
           const done = completed;
           setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
