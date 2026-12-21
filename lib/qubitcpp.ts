@@ -1,6 +1,9 @@
 // Client for a qubit.cpp `llama-server` running the Qubit Fox (neuroquantum) GGUF.
 // Server-side only: the server URL and optional API key never reach the browser.
 import type { DebugToken, GenerateResult } from "./runpod";
+import { buildFoxPrompt } from "./foxPrompt.ts";
+
+export { buildFoxPrompt };
 
 export type FoxOptions = {
   maxTokens?: number;
@@ -21,10 +24,6 @@ type CompletionChunk = {
   error?: { message?: string } | string;
 };
 
-// Qubit Fox was trained on documents that start with `<bof><s>`; BOS is not added automatically.
-const PREFIX = "<bof><s>";
-// Users must not be able to inject control tokens into the prompt.
-const SPECIAL_TOKENS = /<\/?(?:bof|eof|s|unk|pad)>/gi;
 const DEBUG_STEPS = 32;
 
 export function isFoxConfigured() {
@@ -42,10 +41,6 @@ function getConfig() {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("QUBIT_CPP_URL が不正です。");
   return { base: url.href.replace(/\/+$/, ""), apiKey: process.env.QUBIT_CPP_API_KEY?.trim() };
-}
-
-export function buildFoxPrompt(text: string) {
-  return PREFIX + text.replace(SPECIAL_TOKENS, "");
 }
 
 export async function generateFox(prompt: string, signal?: AbortSignal, options: FoxOptions = {}): Promise<GenerateResult> {
