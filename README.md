@@ -11,16 +11,31 @@ Next.js (App Router) + Tailwind CSS で構築しています。
 - `app/api/generate/route.ts` … ブラウザからのリクエストを受け、サーバー側で RunPod を呼び出す API
 - `lib/runpod.ts` … RunPod `runsync` クライアント
 - `lib/qubitcpp.ts` … qubit.cpp `llama-server` の `/completion` ストリーミングクライアント
+- `lib/foxBrowser.ts`、`public/qubit/` … ブラウザ内で Qubit Fox を動かす WebAssembly と Web Worker
 
 ## Qubit Fox（qubit.cpp）
 
-モデル選択の「Qubit Fox (qubit.cpp)」は、qubit.cpp の `llama-server` で動かす Qubit Fox
-（NeuroQuantum、約 73M パラメータ）を使います。生成したトークンを順に画面へ表示し、
-tok/s とデバッグ用の上位 5 候補（トークン文字列つき）も表示します。
+モデル選択の「Qubit Fox (qubit.cpp)」は、[qubit.cpp](https://github.com/tapiocaTakeshi/qubit.cpp) で動く
+Qubit Fox（NeuroQuantum、約 73M パラメータ）を使います。動かし方は 2 通りで、設定に応じて自動で切り替わります。
+
+| `QUBIT_CPP_URL` | 動く場所 | 説明 |
+| --- | --- | --- |
+| 未設定（既定） | **ブラウザの中** | qubit.cpp を WebAssembly にしたもの（`public/qubit/`）を Web Worker で動かします。サーバー代はかかりません |
+| 設定あり | qubit.cpp の `llama-server` | サーバーで生成し、結果をストリーミングで受け取ります。tok/s と上位 5 候補のデバッグ表示もあります |
+
+ブラウザで動かす場合、初回だけモデル（約 80 MB）を
+[Hugging Face](https://huggingface.co/tapiocaTakeshi/qubit_ai_100m) からダウンロードし、ブラウザにキャッシュします。
+2 回目以降は通信なしで読み込みます。速度は 1 スレッドで約 20 tok/s です。
+RunPod も `QUBIT_CPP_URL` も未設定のときは、Qubit Fox が既定のモデルになります。
 
 Qubit Fox は事前学習のみのベースモデルなので、質問に答えるのではなく入力した文章の続きを書きます。
-プロンプトの先頭にはサーバー側で `<bof><s>` を付け、ユーザー入力に含まれる制御トークンは取り除きます。
+プロンプトの先頭には `<bof><s>` を付け、ユーザー入力に含まれる制御トークンは取り除きます。
 エージェントモードと会話履歴には対応していません。
+
+`public/qubit/qubit-wasm.{mjs,wasm}` は qubit.cpp の `examples/qubit-wasm/build.sh` でビルドしたものです。
+更新するときは qubit.cpp 側でビルドし、`build-wasm/bin/` の 2 ファイルをコピーしてください。
+
+### llama-server を使う場合
 
 ```bash
 # qubit.cpp 側（neuroquantum は qubit.cpp にのみ実装されています）
@@ -33,9 +48,7 @@ echo "QUBIT_CPP_URL=http://127.0.0.1:8080" >> .env.local
 npm run dev
 ```
 
-`QUBIT_CPP_URL` を設定すると Qubit Fox が既定のモデルになります。RunPod の設定は不要です。
-Q8_0 は 80 MB 程度で CPU だけで動きます。`llama-server` を公開ネットワークに置く場合は
-`--api-key` を付け、同じ値を `QUBIT_CPP_API_KEY` に設定してください。
+`llama-server` を公開ネットワークに置く場合は `--api-key` を付け、同じ値を `QUBIT_CPP_API_KEY` に設定してください。
 
 ## エージェントモード
 

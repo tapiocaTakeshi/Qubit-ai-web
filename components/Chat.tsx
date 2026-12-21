@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentEvent, GenerateResult } from "@/lib/runpod";
+import { generateFoxInBrowser, loadFox, type LoadProgress } from "@/lib/foxBrowser";
 
 type Message =
   | { id: string; role: "user"; content: string }
@@ -25,6 +26,14 @@ const MODEL_LABELS: Record<Model, string> = {
   "3b": "Qubit 3B · RunPod",
   fox: "Qubit Fox · qubit.cpp",
 };
+const FOX_BROWSER_LABEL = "Qubit Fox · ブラウザ内で実行 (qubit.cpp WebAssembly)";
+
+function formatProgress(p: LoadProgress) {
+  if (p.cached) return "モデルをキャッシュから読み込み中";
+  const mb = (n: number) => (n / 1024 / 1024).toFixed(0);
+  const pct = p.total ? ` ${Math.floor((p.loaded / p.total) * 100)}%` : "";
+  return `モデルをダウンロード中${pct}（${mb(p.loaded)}${p.total ? ` / ${mb(p.total)}` : ""} MB）`;
+}
 
 const SUGGESTIONS = [
   "ChatGPTについて教えて",
@@ -53,6 +62,9 @@ export default function Chat() {
   const [agentMode, setAgentMode] = useState(false);
   const [model, setModel] = useState<Model>("default");
   const [liveEvents, setLiveEvents] = useState<AgentEvent[]>([]);
+  // null until the server says whether a qubit.cpp llama-server is configured
+  const [foxServer, setFoxServer] = useState<boolean | null>(null);
+  const [loadProgress, setLoadProgress] = useState<LoadProgress | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -62,12 +74,17 @@ export default function Chat() {
 
   useEffect(() => {
     fetch("/api/generate")
-      .then(r => r.json() as Promise<{ fox?: boolean }>)
-      .then(b => { if (b.fox) setModel(m => (m === "default" ? "fox" : m)); })
-      .catch(() => { /* keep the default model */ });
+      .then(r => r.json() as Promise<{ fox?: boolean; runpod?: boolean }>)
+      .then(b => {
+        setFoxServer(Boolean(b.fox));
+        // Without llama-server or RunPod, Fox still works by running in the browser.
+        if (b.fox || !b.runpod) setModel(m => (m === "default" ? "fox" : m));
+      })
+      .catch(() => setFoxServer(false));
   }, []);
 
   const fox = model === "fox";
+  const foxInBrowser = fox && foxServer === false;
   const useAgent = agentMode && !fox;
 
   useEffect(() => {
@@ -97,6 +114,26 @@ export default function Chat() {
       const streamId = uid();
 
       try {
+        if (fox && !foxServer) {
+          await loadFox(setLoadProgress);
+          if (requestId !== requestRef.current) return;
+          setLoadProgress(null);
+          controller.signal.throwIfAborted();
+          setMessages(m => [...m, { id: streamId, role: "assistant", content: "", lead: prompt, streaming: true }]);
+          const done = await generateFoxInBrowser(prompt, {
+            signal: controller.signal,
+            onToken: text => {
+              if (requestId !== requestRef.current) return;
+              setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
+                ? { ...x, content: x.content + text } : x)));
+            },
+          });
+          if (requestId !== requestRef.current) return;
+          setMessages(m => m.map(x => (x.id === streamId && x.role === "assistant"
+            ? { ...x, content: done.text || "（続きは生成されませんでした）", streaming: false,
+                meta: done.meta, debugTokens: done.debugTokens } : x)));
+          return;
+        }
         const res = await fetch("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -191,13 +228,14 @@ export default function Chat() {
       } finally {
         if (requestId === requestRef.current) {
           setLoading(false);
+          setLoadProgress(null);
           setLiveEvents([]);
           abortRef.current = null;
           textareaRef.current?.focus();
         }
       }
     },
-    [loading, useAgent, fox, model, messages],
+    [loading, useAgent, fox, foxServer, model, messages],
   );
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -229,7 +267,7 @@ export default function Chat() {
         />
         <div className="flex flex-col leading-tight">
           <span className="text-base font-semibold tracking-tight">Qubit ai</span>
-          <span className="text-xs text-muted">{MODEL_LABELS[model]}</span>
+          <span className="text-xs text-muted">{foxInBrowser ? FOX_BROWSER_LABEL : MODEL_LABELS[model]}</span>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <label className="flex items-center gap-1.5 text-xs">
@@ -237,7 +275,12 @@ export default function Chat() {
             <select
               value={model}
               disabled={loading}
-              onChange={(e) => setModel(e.target.value as Model)}
+              onChange={(e) => {
+                const next = e.target.value as Model;
+                setModel(next);
+                // start the 80 MB download as soon as the user picks the in-browser model
+                if (next === "fox" && foxServer === false) void loadFox().catch(() => {});
+              }}
               className="rounded-md border border-border bg-panel px-2 py-1.5 text-xs outline-none focus:border-accent/50"
               aria-label="モデル"
             >
@@ -289,7 +332,8 @@ export default function Chat() {
                 <h1 className="text-2xl font-semibold tracking-tight">Qubit ai</h1>
                 <p className="mt-2 text-sm text-muted">
                   {fox
-                    ? "Qubit Fox は qubit.cpp で動く日本語のベースモデルです。書き出しを入力すると続きを書きます。"
+                    ? `Qubit Fox は qubit.cpp で動く日本語のベースモデルです。書き出しを入力すると続きを書きます。${
+                        foxInBrowser ? "このブラウザの中で動き、初回だけモデル（約 80 MB）をダウンロードします。" : ""}`
                     : "質問を入力すると Qubit ai が応答します。"}
                 </p>
               </div>
@@ -320,7 +364,9 @@ export default function Chat() {
               <Avatar />
               <div className="max-w-[85%] rounded-2xl rounded-tl-sm border border-border bg-panel px-4 py-3 shadow-sm">
                 <div role="status" className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted">{useAgent ? "エージェント実行中" : "生成中"}</span>
+                  <span className="text-xs text-muted">
+                    {loadProgress ? formatProgress(loadProgress) : useAgent ? "エージェント実行中" : fox && !foxServer ? "モデルを準備中" : "生成中"}
+                  </span>
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
                   <span className="qubit-dot inline-block h-2 w-2 rounded-full bg-accent" />
@@ -577,7 +623,7 @@ function MessageBubble({ message, showDebug }: { message: Message; showDebug: bo
                 </tbody>
               </table>
             </div>
-            {meta?.id && meta.id !== "qubit.cpp" && <p className="mt-2 text-muted">job: {meta.id}</p>}
+            {meta?.id && meta.id !== "qubit.cpp" && meta.id !== "browser" && <p className="mt-2 text-muted">job: {meta.id}</p>}
           </details>
         )}
       </div>
