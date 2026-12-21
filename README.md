@@ -1,6 +1,7 @@
 # Qubit ai Web
 
-RunPod Serverless 上で動く Qubit ai モデルとチャットできる Web アプリです。
+RunPod Serverless 上で動く Qubit ai モデル、および [qubit.cpp](https://github.com/tapiocaTakeshi/qubit.cpp)
+で動く Qubit Fox とやり取りできる Web アプリです。
 Next.js (App Router) + Tailwind CSS で構築しています。
 
 ## 構成
@@ -9,6 +10,32 @@ Next.js (App Router) + Tailwind CSS で構築しています。
 - `components/Chat.tsx` … チャット UI（送信・停止・クリア・デバッグ表示）
 - `app/api/generate/route.ts` … ブラウザからのリクエストを受け、サーバー側で RunPod を呼び出す API
 - `lib/runpod.ts` … RunPod `runsync` クライアント
+- `lib/qubitcpp.ts` … qubit.cpp `llama-server` の `/completion` ストリーミングクライアント
+
+## Qubit Fox（qubit.cpp）
+
+モデル選択の「Qubit Fox (qubit.cpp)」は、qubit.cpp の `llama-server` で動かす Qubit Fox
+（NeuroQuantum、約 73M パラメータ）を使います。生成したトークンを順に画面へ表示し、
+tok/s とデバッグ用の上位 5 候補（トークン文字列つき）も表示します。
+
+Qubit Fox は事前学習のみのベースモデルなので、質問に答えるのではなく入力した文章の続きを書きます。
+プロンプトの先頭にはサーバー側で `<bof><s>` を付け、ユーザー入力に含まれる制御トークンは取り除きます。
+エージェントモードと会話履歴には対応していません。
+
+```bash
+# qubit.cpp 側（neuroquantum は qubit.cpp にのみ実装されています）
+git clone https://github.com/tapiocaTakeshi/qubit.cpp && cd qubit.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j --target llama-server
+./build/bin/llama-server -hf tapiocaTakeshi/qubit_ai_100m:Q8_0 --host 127.0.0.1 --port 8080 -c 1024
+
+# Web 側
+echo "QUBIT_CPP_URL=http://127.0.0.1:8080" >> .env.local
+npm run dev
+```
+
+`QUBIT_CPP_URL` を設定すると Qubit Fox が既定のモデルになります。RunPod の設定は不要です。
+Q8_0 は 80 MB 程度で CPU だけで動きます。`llama-server` を公開ネットワークに置く場合は
+`--api-key` を付け、同じ値を `QUBIT_CPP_API_KEY` に設定してください。
 
 ## エージェントモード
 
@@ -56,6 +83,8 @@ http://localhost:3000 を開くとチャット画面が表示されます。
 | --- | --- |
 | `RUNPOD_API_KEY` | RunPod の API キー（`rpa_...`） |
 | `RUNPOD_ENDPOINT_ID` | Serverless エンドポイント ID（例: `aic6yigpthbck5`） |
+| `QUBIT_CPP_URL` | qubit.cpp `llama-server` の URL（例: `http://127.0.0.1:8080`）。Qubit Fox 用 |
+| `QUBIT_CPP_API_KEY` | 任意。`llama-server --api-key` と同じ値 |
 
 ## デプロイ (Vercel)
 

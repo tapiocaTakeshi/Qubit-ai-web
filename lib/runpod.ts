@@ -5,6 +5,8 @@ export type DebugToken = {
   is_eos: boolean;
   top5_ids: number[];
   top5_probs: number[];
+  token?: string;
+  top5_tokens?: string[];
 };
 
 export type RunPodDebug = {
@@ -74,6 +76,7 @@ export type GenerateResult = {
     generatedTokens: number | null;
     inputTokens: number | null;
     workerId: string | null;
+    tokensPerSecond?: number | null;
   };
   debugTokens: DebugToken[];
 };
